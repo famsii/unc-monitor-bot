@@ -39,6 +39,7 @@ export const config = {
   telegramSendDelayMs: parseNumber(process.env.TELEGRAM_SEND_DELAY_MS, 1500, 300),
 
   checkIntervalMinutes: parseNumber(process.env.CHECK_INTERVAL_MINUTES, 15, 1),
+  heartbeatIntervalHours: parseNumber(process.env.HEARTBEAT_INTERVAL_HOURS, 6, 0),
   downloadDir: resolveFromRoot(process.env.DOWNLOAD_DIR, './materiales'),
   profileDir: resolveFromRoot(process.env.BROWSER_PROFILE_DIR, './browser-profile'),
   storageStateFile: process.env.STORAGE_STATE_FILE

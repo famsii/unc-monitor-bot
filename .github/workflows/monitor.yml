@@ -71,6 +71,7 @@ jobs:
           DOWNLOAD_DIR: ./materiales
           STATE_FILE: ./state.json
           FORCE_REAUTH: ${{ inputs.force_reauth && 'true' || 'false' }}
+          HEARTBEAT_INTERVAL_HOURS: '6'
           TZ: America/Lima
         run: |
           node src/index.js --once --http-only
@@ -123,6 +124,7 @@ jobs:
           DOWNLOAD_DIR: ./materiales
           STATE_FILE: ./state.json
           FORCE_REAUTH: ${{ inputs.force_reauth && 'true' || 'false' }}
+          HEARTBEAT_INTERVAL_HOURS: '6'
           TZ: America/Lima
         run: npm run once
 
@@ -150,7 +152,23 @@ jobs:
           path: .session-cache
           key: unc-session-${{ steps.seed.outputs.hash }}-${{ github.run_id }}
 
+      - name: Notify Telegram on workflow failure
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ ! -f .failure-alert-sent ] && [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
+            curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              -d "chat_id=${TELEGRAM_CHAT_ID}" \
+              -d "parse_mode=HTML" \
+              -d "disable_web_page_preview=true" \
+              --data-urlencode "text=$(printf '🔴 <b>UNC Monitor Bot — Caído / Error en GitHub Actions</b>\n\n❌ El workflow falló antes de completar la revisión.\n🔗 <a href="%s">Ver ejecución en GitHub Actions</a>' "$RUN_URL")" >/dev/null || true
+          fi
+
       - name: Persist encrypted state.enc
+        if: always()
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

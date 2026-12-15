@@ -10,6 +10,9 @@ function createEmptyState() {
     initializedAt: null,
     lastRunAt: null,
     lastAuthAlertAt: null,
+    lastHeartbeatAt: null,
+    lastFailureAlertAt: null,
+    lastFailureReason: null,
     tasks: {},
     materials: {},
   };

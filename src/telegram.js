@@ -263,3 +263,41 @@ export async function sendAuthExpiredWarning(reason) {
 
   await sendMessage(lines.join('\n'));
 }
+
+export async function sendHeartbeat({ coursesCount, mode, tasksTotal, materialsTotal, recoveredFromError = false }) {
+  const nowStr = new Date().toLocaleString('es-PE', { timeZone: config.timeZone });
+  const lines = [
+    '🟢 <b>UNC Monitor Bot — Activo</b>',
+    '',
+    `✅ <b>Estado:</b> Operando normalmente (${escapeHtml(mode)})`,
+  ];
+
+  if (recoveredFromError) {
+    lines.push('🔄 <b>Recuperación:</b> El bot volvió a operar tras un fallo previo.');
+  }
+
+  lines.push(
+    `📚 <b>Cursos monitoreados:</b> ${coursesCount}`,
+    `📊 <b>Registro:</b> ${tasksTotal} tareas · ${materialsTotal} materiales`,
+    `🕒 <b>Hora local:</b> ${escapeHtml(nowStr)}`,
+    `⏰ <b>Próximo reporte:</b> en ~${config.heartbeatIntervalHours}h`,
+  );
+
+  await sendMessage(lines.join('\n'));
+}
+
+export async function sendFailureAlert({ reason, runUrl = '' }) {
+  const nowStr = new Date().toLocaleString('es-PE', { timeZone: config.timeZone });
+  const lines = [
+    '🔴 <b>UNC Monitor Bot — Caído / Error detectado</b>',
+    '',
+    `❌ <b>Motivo:</b> ${escapeHtml(reason || 'Error inesperado durante la revisión')}`,
+    `🕒 <b>Hora local:</b> ${escapeHtml(nowStr)}`,
+  ];
+
+  if (runUrl && /^https?:\/\//i.test(runUrl)) {
+    lines.push(`🔗 <a href="${escapeHtml(runUrl)}">Ver ejecución en GitHub Actions</a>`);
+  }
+
+  await sendMessage(lines.join('\n'));
+}

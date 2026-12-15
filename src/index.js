@@ -21,6 +21,8 @@ import {
   sendBatchSummary,
   sendMaterialToTelegram,
   sendAuthExpiredWarning,
+  sendHeartbeat,
+  sendFailureAlert,
   sleep,
 } from './telegram.js';
 
@@ -33,6 +35,7 @@ const AUTH_ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000; // Evita repetir alerta de lo
 const AUTH_OK_MARKER = path.join(PROJECT_ROOT, '.auth-ok');
 const NEEDS_BROWSER_MARKER = path.join(PROJECT_ROOT, '.needs-browser-reauth');
 const SESSION_UPDATED_MARKER = path.join(PROJECT_ROOT, '.session-updated');
+const FAILURE_ALERT_SENT_MARKER = path.join(PROJECT_ROOT, '.failure-alert-sent');
 
 function removeFileQuietly(filePath) {
   try {
@@ -42,7 +45,43 @@ function removeFileQuietly(filePath) {
   }
 }
 
-async function processScrapedResults({ state, isInitialCleanSync, scraped, context, reauthCallback }) {
+async function maybeSendHeartbeat({ state, coursesCount, mode }) {
+  if (config.heartbeatIntervalHours <= 0) {
+    if (state.lastFailureReason || state.lastFailureAlertAt) {
+      state.lastFailureReason = null;
+      state.lastFailureAlertAt = null;
+      saveState(state);
+    }
+    return;
+  }
+
+  const intervalMs = config.heartbeatIntervalHours * 60 * 60 * 1000;
+  const lastHb = state.lastHeartbeatAt ? new Date(state.lastHeartbeatAt).getTime() : 0;
+  const recoveredFromError = Boolean(state.lastFailureReason);
+
+  if (!recoveredFromError && Date.now() - lastHb < intervalMs) {
+    return;
+  }
+
+  try {
+    await sendHeartbeat({
+      coursesCount,
+      mode,
+      tasksTotal: Object.keys(state.tasks || {}).length,
+      materialsTotal: Object.keys(state.materials || {}).length,
+      recoveredFromError,
+    });
+    state.lastHeartbeatAt = new Date().toISOString();
+    state.lastFailureReason = null;
+    state.lastFailureAlertAt = null;
+    saveState(state);
+    logger.ok(`Reporte de estado activo enviado a Telegram (cada ${config.heartbeatIntervalHours}h).`);
+  } catch (err) {
+    logger.warn('No se pudo enviar el reporte periódico (heartbeat) a Telegram', err);
+  }
+}
+
+async function processScrapedResults({ state, isInitialCleanSync, scraped, context, reauthCallback, mode = 'navegador' }) {
   const newTasks = scraped.tasks.filter((t) => !hasTask(state, t.id));
   const newMaterials = scraped.materials.filter((m) => !hasMaterial(state, m.id));
 
@@ -152,6 +191,8 @@ async function processScrapedResults({ state, isInitialCleanSync, scraped, conte
 
   state.lastRunAt = new Date().toISOString();
   saveState(state);
+
+  await maybeSendHeartbeat({ state, coursesCount: scraped.coursesCount, mode });
 }
 
 async function executeHttpOnlyCycle() {
@@ -161,6 +202,7 @@ async function executeHttpOnlyCycle() {
   removeFileQuietly(AUTH_OK_MARKER);
   removeFileQuietly(NEEDS_BROWSER_MARKER);
   removeFileQuietly(SESSION_UPDATED_MARKER);
+  removeFileQuietly(FAILURE_ALERT_SENT_MARKER);
 
   if (FORCE_REAUTH) {
     logger.info('FORCE_REAUTH=true → delegando al navegador para probar re-autenticación completa.');
@@ -186,6 +228,7 @@ async function executeHttpOnlyCycle() {
       scraped,
       context: httpContext,
       reauthCallback: null,
+      mode: 'HTTP rápido',
     });
 
     if (httpContext.saveIfChanged()) {
@@ -218,6 +261,7 @@ async function executeCheckCycle() {
   const isInitialCleanSync = !state.initialized;
 
   removeFileQuietly(AUTH_OK_MARKER);
+  removeFileQuietly(FAILURE_ALERT_SENT_MARKER);
 
   if (isInitialCleanSync) {
     logger.info('Primera ejecución detectada (modo inicial limpio): se registrará el estado actual sin enviar alertas antiguas a Telegram.');
@@ -254,6 +298,7 @@ async function executeCheckCycle() {
       scraped,
       context,
       reauthCallback: () => ensureAuthenticated(page),
+      mode: 'navegador',
     });
   } catch (err) {
     if (err instanceof ManualReauthRequiredError) {
@@ -263,7 +308,9 @@ async function executeCheckCycle() {
         try {
           await sendAuthExpiredWarning(err.message);
           state.lastAuthAlertAt = new Date().toISOString();
+          state.lastFailureReason = String(err.message || 'ManualReauthRequiredError').slice(0, 300);
           saveState(state);
+          fs.writeFileSync(FAILURE_ALERT_SENT_MARKER, new Date().toISOString(), 'utf8');
         } catch (tgErr) {
           logger.error('Tampoco se pudo enviar el aviso de sesión expirada a Telegram', tgErr);
         }
@@ -304,6 +351,24 @@ async function main() {
       await executeCheckCycle();
     } catch (err) {
       logger.error('Error inesperado durante el ciclo de revisión (el bot continuará en el próximo ciclo)', err);
+      try {
+        const state = loadState();
+        const cooldownMs = Math.max(1, config.heartbeatIntervalHours || 6) * 60 * 60 * 1000;
+        const lastFailAlert = state.lastFailureAlertAt ? new Date(state.lastFailureAlertAt).getTime() : 0;
+        if (Date.now() - lastFailAlert >= cooldownMs) {
+          const runUrl =
+            process.env.GITHUB_SERVER_URL && process.env.GITHUB_REPOSITORY && process.env.GITHUB_RUN_ID
+              ? `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
+              : '';
+          await sendFailureAlert({ reason: err?.message || String(err), runUrl });
+          state.lastFailureAlertAt = new Date().toISOString();
+          state.lastFailureReason = String(err?.message || err).slice(0, 300);
+          saveState(state);
+          fs.writeFileSync(FAILURE_ALERT_SENT_MARKER, new Date().toISOString(), 'utf8');
+        }
+      } catch (alertErr) {
+        logger.warn('No se pudo enviar la alerta de fallo a Telegram', alertErr);
+      }
       if (RUN_ONCE) {
         process.exitCode = 1;
       }

@@ -12,6 +12,7 @@ storage-state.b64.txt
 .auth-ok
 .needs-browser-reauth
 .session-updated
+.failure-alert-sent
 
 # Estado local, logs y descargas
 state.json
