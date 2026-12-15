@@ -11,11 +11,23 @@ export class ManualReauthRequiredError extends Error {
   }
 }
 
+function normalizeStorageState(state) {
+  if (state && Array.isArray(state.cookies)) {
+    for (const c of state.cookies) {
+      const lower = String(c.sameSite || '').trim().toLowerCase();
+      if (lower === 'strict') c.sameSite = 'Strict';
+      else if (lower === 'none') c.sameSite = 'None';
+      else c.sameSite = 'Lax';
+    }
+  }
+  return state;
+}
+
 function loadPortableStorageState() {
   if (config.storageStateB64) {
     try {
       const jsonStr = Buffer.from(config.storageStateB64, 'base64').toString('utf8');
-      return { state: JSON.parse(jsonStr), source: 'env:STORAGE_STATE_B64', filePath: null };
+      return { state: normalizeStorageState(JSON.parse(jsonStr)), source: 'env:STORAGE_STATE_B64', filePath: null };
     } catch (err) {
       throw new Error(`STORAGE_STATE_B64 no es un Base64/JSON válido: ${err.message}`);
     }
@@ -24,7 +36,7 @@ function loadPortableStorageState() {
   if (config.storageStateFile && fs.existsSync(config.storageStateFile)) {
     try {
       const raw = fs.readFileSync(config.storageStateFile, 'utf8');
-      return { state: JSON.parse(raw), source: config.storageStateFile, filePath: config.storageStateFile };
+      return { state: normalizeStorageState(JSON.parse(raw)), source: config.storageStateFile, filePath: config.storageStateFile };
     } catch (err) {
       throw new Error(`No se pudo leer STORAGE_STATE_FILE (${config.storageStateFile}): ${err.message}`);
     }
@@ -78,10 +90,16 @@ export async function launchPersistentBrowser({ headless = config.headless, forc
       }
     }
 
-    const context = await browser.newContext({
-      ...commonContextOptions,
-      storageState: portable.state,
-    });
+    let context;
+    try {
+      context = await browser.newContext({
+        ...commonContextOptions,
+        storageState: portable.state,
+      });
+    } catch (err) {
+      await browser.close().catch(() => {});
+      throw err;
+    }
 
     const originalClose = context.close.bind(context);
     context._authSucceeded = false;

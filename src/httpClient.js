@@ -22,6 +22,13 @@ function pathMatches(cookiePath, requestPath) {
   return false;
 }
 
+function normalizeSameSite(val) {
+  const lower = String(val || '').trim().toLowerCase();
+  if (lower === 'strict') return 'Strict';
+  if (lower === 'none') return 'None';
+  return 'Lax';
+}
+
 function parseSetCookieHeader(setCookieStr, requestUrl) {
   const parts = String(setCookieStr || '').split(';').map((p) => p.trim()).filter(Boolean);
   if (parts.length === 0) return null;
@@ -65,7 +72,7 @@ function parseSetCookieHeader(setCookieStr, requestUrl) {
     } else if (key === 'secure') {
       cookie.secure = true;
     } else if (key === 'samesite' && val) {
-      cookie.sameSite = val;
+      cookie.sameSite = normalizeSameSite(val);
     }
   }
 
