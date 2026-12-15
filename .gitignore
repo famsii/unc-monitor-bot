@@ -1,0 +1,22 @@
+# Dependencias
+node_modules/
+
+# Secretos y entorno
+.env
+
+# Sesión del navegador (contiene cookies de Google/UNC)
+browser-profile/
+storage-state.json
+storage-state.b64.txt
+.session-cache/
+.auth-ok
+.needs-browser-reauth
+.session-updated
+
+# Estado local, logs y descargas
+state.json
+STATEMENT.md
+materiales/
+logs/
+debug-dump/
+*.log

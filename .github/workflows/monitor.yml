@@ -1,0 +1,169 @@
+name: UNC AcademicoMax Monitor (24/7)
+
+on:
+  schedule:
+    # Respaldo cada 2 horas (el disparador principal es cron-job.org vía workflow_dispatch)
+    - cron: '17 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      force_reauth:
+        description: 'Forzar re-autenticación completa con Google + 2FA TOTP (prueba)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: unc-monitor-bot
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Compute session seed hash
+        id: seed
+        env:
+          STORAGE_STATE_B64: ${{ secrets.STORAGE_STATE_B64 }}
+        run: |
+          HASH=$(printf '%s' "$STORAGE_STATE_B64" | sha256sum | cut -c1-12)
+          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Restore encrypted rotated session cache
+        id: session_restore
+        uses: actions/cache/restore@v4
+        with:
+          path: .session-cache
+          key: unc-session-${{ steps.seed.outputs.hash }}-${{ github.run_id }}
+          restore-keys: |
+            unc-session-${{ steps.seed.outputs.hash }}-
+
+      - name: Prepare storage-state.json
+        env:
+          STORAGE_STATE_B64: ${{ secrets.STORAGE_STATE_B64 }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: node src/scripts/sessionCache.js restore
+
+      - name: Restore encrypted state.json
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: node src/scripts/stateCrypto.js restore
+
+      - name: Fast HTTP check (sin Chromium si ASP.NET_SessionId sigue activo)
+        id: http_check
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          STORAGE_STATE_FILE: ./storage-state.json
+          DOWNLOAD_DIR: ./materiales
+          STATE_FILE: ./state.json
+          FORCE_REAUTH: ${{ inputs.force_reauth && 'true' || 'false' }}
+          TZ: America/Lima
+        run: |
+          node src/index.js --once --http-only
+          if [ -f .needs-browser-reauth ]; then
+            echo "needs_browser=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "needs_browser=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache npm dependencies
+        if: steps.http_check.outputs.needs_browser == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            npm-${{ runner.os }}-
+
+      - name: Install dependencies (solo si se requiere navegador)
+        if: steps.http_check.outputs.needs_browser == 'true'
+        run: npm ci
+
+      - name: Cache Playwright Chromium
+        if: steps.http_check.outputs.needs_browser == 'true'
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Chromium browser
+        if: steps.http_check.outputs.needs_browser == 'true'
+        run: |
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            npx playwright install chromium
+          fi
+          npx playwright install-deps chromium
+
+      - name: Run UNC Monitor with Browser (re-auth Google + TOTP 2FA)
+        if: steps.http_check.outputs.needs_browser == 'true'
+        env:
+          UNC_USER: ${{ secrets.UNC_USER }}
+          UNC_PASS: ${{ secrets.UNC_PASS }}
+          GOOGLE_TOTP_SECRET: ${{ secrets.GOOGLE_TOTP_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          STORAGE_STATE_FILE: ./storage-state.json
+          BROWSER_CHANNEL: chromium
+          HEADLESS: 'true'
+          DOWNLOAD_DIR: ./materiales
+          STATE_FILE: ./state.json
+          FORCE_REAUTH: ${{ inputs.force_reauth && 'true' || 'false' }}
+          TZ: America/Lima
+        run: npm run once
+
+      - name: Encrypt refreshed session for next run
+        id: encrypt_session
+        if: always()
+        env:
+          STORAGE_STATE_B64: ${{ secrets.STORAGE_STATE_B64 }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          NEEDS_BROWSER: ${{ steps.http_check.outputs.needs_browser }}
+          CACHE_MATCHED: ${{ steps.session_restore.outputs.cache-matched-key }}
+        run: |
+          if [ -f .auth-ok ] && { [ "$NEEDS_BROWSER" = "true" ] || [ -z "$CACHE_MATCHED" ] || [ -f .session-updated ]; }; then
+            node src/scripts/sessionCache.js save
+            echo "should_save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Sin cambios nuevos de sesión para subir a cache."
+            echo "should_save=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save encrypted rotated session cache
+        if: always() && steps.encrypt_session.outputs.should_save == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .session-cache
+          key: unc-session-${{ steps.seed.outputs.hash }}-${{ github.run_id }}
+
+      - name: Persist encrypted state.enc
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -f state.json ]; then
+            node src/scripts/stateCrypto.js save
+          fi
+          git config user.name "unc-monitor-bot"
+          git config user.email "bot@users.noreply.github.com"
+          if [ -f state.enc ]; then
+            git add state.enc
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: update state.enc [skip ci]"
+              git push
+            fi
+          fi

@@ -1,0 +1,19 @@
+services:
+  unc-monitor-bot:
+    build: .
+    container_name: unc-monitor-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      HEADLESS: "true"
+      BROWSER_CHANNEL: "chromium"
+      STORAGE_STATE_FILE: "/app/data/storage-state.json"
+      STATE_FILE: "/app/data/state.json"
+      DOWNLOAD_DIR: "/app/materiales"
+      LOGS_DIR: "/app/logs"
+      TZ: "America/Lima"
+    volumes:
+      - ./data:/app/data
+      - ./materiales:/app/materiales
+      - ./logs:/app/logs

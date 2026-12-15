@@ -1,0 +1,22 @@
+{
+  "name": "unc-monitor-bot",
+  "version": "1.0.0",
+  "description": "Bot monitor en Node.js + Playwright para AcademicoMax UNC conectado a Telegram",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "once": "node src/index.js --once",
+    "once:http": "node src/index.js --once --http-only",
+    "login": "node src/scripts/login.js",
+    "export-session": "node src/scripts/exportSession.js",
+    "setup-2fa": "node src/scripts/setupTotp.js",
+    "inspect": "node src/scripts/inspect.js",
+    "get-chat-id": "node src/scripts/getChatId.js",
+    "test-telegram": "node src/scripts/testTelegram.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "playwright": "^1.50.1"
+  }
+}
