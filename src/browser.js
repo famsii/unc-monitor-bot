@@ -490,7 +490,21 @@ async function handleGoogleOAuthStep(page) {
       if (isConsentPage) {
         if (!consentFirstSeenAt) consentFirstSeenAt = Date.now();
         const stuckMs = Date.now() - consentFirstSeenAt;
-        const bodyLen = await page.evaluate(() => (document.body?.innerText || '').trim().length).catch(() => 0);
+        const bodyText = await page.evaluate(() => (document.body?.innerText || '').trim()).catch(() => '');
+        const bodyLen = bodyText.length;
+        const isError400 = /Error\s*400|400\.\s*That.{0,3}s an error|Bad Request|malformed|solicitud no v[aá]lida/i.test(bodyText);
+
+        if (isError400 && !consentRestarted) {
+          consentRestarted = true;
+          accountChooserClicks = 0;
+          logger.warn(`Google devolvió Error 400 en ${shortenUrl(currentUrl)} tras 2FA → reiniciando flujo OAuth con sesión Google ya autenticada...`);
+          await page.goto(`${config.baseUrl}/Acceso/Login?providerName=Google`, {
+            waitUntil: 'domcontentloaded',
+            timeout: 30_000,
+          }).catch(() => {});
+          await page.waitForTimeout(3000);
+          continue;
+        }
 
         if (bodyLen === 0 && stuckMs > 8000 && !consentReloaded) {
           consentReloaded = true;
