@@ -260,8 +260,49 @@ function shortenUrl(rawUrl) {
   }
 }
 
+async function safeClick(locator, { timeout = 8000 } = {}) {
+  await locator.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
+  try {
+    await locator.click({ timeout });
+    return;
+  } catch (err) {
+    logger.warn(`Clic normal bloqueado (${String(err?.message || '').split('\n')[0]}). Reintentando con force...`);
+  }
+  try {
+    await locator.click({ force: true, timeout: 4000 });
+    return;
+  } catch {
+    // fallback to DOM click
+  }
+  await locator.evaluate((el) => el.click());
+}
+
+async function describeVisibleGoogleControls(page) {
+  try {
+    const info = await page.evaluate(() => {
+      const heading = (document.querySelector('h1, [role="heading"]')?.textContent || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80);
+      const buttons = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"], a[role="button"]'))
+        .filter((el) => {
+          const rect = el.getBoundingClientRect();
+          const style = window.getComputedStyle(el);
+          return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+        })
+        .map((el) => (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+        .slice(0, 10);
+      return { heading, buttons };
+    });
+    return `título="${info.heading}" | botones=[${info.buttons.join(' | ')}]`;
+  } catch {
+    return 'no se pudo inspeccionar controles';
+  }
+}
+
 async function handleGoogleOAuthStep(page) {
-  const deadline = Date.now() + 65_000;
+  const deadline = Date.now() + 75_000;
   let accountChooserClicks = 0;
   let passwordSubmitted = false;
   let emailSubmitted = false;
@@ -419,12 +460,16 @@ async function handleGoogleOAuthStep(page) {
       }
 
       // 6. Botón "Continuar" / "Permitir" en pantalla de consentimiento OAuth o avisos post-login
-      const continueBtn = page
-        .locator('button:has-text("Continuar"), button:has-text("Continue"), button:has-text("Permitir"), button:has-text("Allow")')
-        .first();
+      const isConsentPage = /\/signin\/oauth\/.*consent|\/o\/oauth2\/.*consent/i.test(currentUrl);
+      const consentSelector = isConsentPage
+        ? '#submit_approve_access button, #submit_approve_access, button:has-text("Continuar"), button:has-text("Continue"), button:has-text("Permitir"), button:has-text("Allow"), button:has-text("Aceptar"), button:has-text("Accept"), button:has-text("Confirmar"), button:has-text("Confirm"), [role="button"]:has-text("Continuar"), [role="button"]:has-text("Continue"), [role="button"]:has-text("Permitir"), [role="button"]:has-text("Allow"), input[type="submit"]'
+        : 'button:has-text("Continuar"), button:has-text("Continue"), button:has-text("Permitir"), button:has-text("Allow"), [role="button"]:has-text("Continuar"), [role="button"]:has-text("Continue")';
+      const continueBtn = page.locator(consentSelector).first();
       if ((await continueBtn.count()) > 0 && (await continueBtn.isVisible().catch(() => false))) {
-        logger.info('Confirmando pantalla de consentimiento OAuth de Google...');
-        await continueBtn.click().catch(() => {});
+        logger.info(`Confirmando pantalla de consentimiento OAuth de Google (${shortenUrl(currentUrl)})...`);
+        await safeClick(continueBtn).catch((err) => {
+          logger.warn(`No se pudo clicar botón de consentimiento: ${String(err?.message || '').split('\n')[0]}`);
+        });
         await page.waitForTimeout(2000);
         continue;
       }
@@ -432,18 +477,18 @@ async function handleGoogleOAuthStep(page) {
       // 7. Avisos post-login opcionales ("Ahora no" / "Not now" / "Omitir" en sugerencias de passkey o recuperación)
       if (!/\/challenge\/(pwd|totp|selection)/i.test(currentUrl)) {
         const skipBtn = page
-          .locator('button:has-text("Ahora no"), button:has-text("Not now"), button:has-text("Omitir"), button:has-text("Skip")')
+          .locator('button:has-text("Ahora no"), button:has-text("Not now"), button:has-text("Omitir"), button:has-text("Skip"), [role="button"]:has-text("Ahora no"), [role="button"]:has-text("Not now")')
           .first();
         if ((await skipBtn.count()) > 0 && (await skipBtn.isVisible().catch(() => false))) {
           logger.info('Omitiendo aviso opcional post-login de Google...');
-          await skipBtn.click().catch(() => {});
+          await safeClick(skipBtn).catch(() => {});
           await page.waitForTimeout(2000);
           continue;
         }
       }
 
       // 8. Detectar captcha / bloqueo sin salida automática
-      const pageText = await page.locator('body').innerText().catch(() => '');
+      const pageText = await page.locator('body').innerText({ timeout: 5000 }).catch(() => '');
       if (/captcha|Escribe el texto que ves|Type the text you hear or see/i.test(pageText)) {
         throw new ManualReauthRequiredError('Google mostró un CAPTCHA de seguridad.');
       }
@@ -466,7 +511,7 @@ async function handleGoogleOAuthStep(page) {
           if ((await exactAccount.count()) > 0 && (await exactAccount.isVisible().catch(() => false))) {
             logger.info(`Seleccionando cuenta Google institucional (${config.uncUser})...`);
             accountChooserClicks += 1;
-            await exactAccount.click();
+            await safeClick(exactAccount);
             await page.waitForTimeout(2500);
             continue;
           }
@@ -478,7 +523,7 @@ async function handleGoogleOAuthStep(page) {
         if ((await uncAccount.count()) > 0 && (await uncAccount.isVisible().catch(() => false))) {
           logger.info('Seleccionando cuenta @unc.edu.pe en selector de Google...');
           accountChooserClicks += 1;
-          await uncAccount.click();
+          await safeClick(uncAccount);
           await page.waitForTimeout(2500);
           continue;
         }
@@ -541,7 +586,9 @@ export async function ensureAuthenticated(page, { forceReauth = false } = {}) {
 
   const ok = await handleGoogleOAuthStep(page);
   if (!ok) {
-    const heading = await page.locator('h1, [role="heading"]').first().innerText().catch(() => '');
+    const diag = await describeVisibleGoogleControls(page);
+    logger.warn(`Diagnóstico pantalla bloqueada: ${shortenUrl(page.url())} | ${diag}`);
+    const heading = await page.locator('h1, [role="heading"]').first().innerText({ timeout: 5000 }).catch(() => '');
     const suffix = heading ? ` | título: ${heading.replace(/\s+/g, ' ').trim().slice(0, 80)}` : '';
     throw new ManualReauthRequiredError(`No se completó el login automático (pantalla: ${shortenUrl(page.url())}${suffix}).`);
   }

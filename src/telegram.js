@@ -252,12 +252,15 @@ export async function sendMaterialToTelegram(material) {
 }
 
 export async function sendAuthExpiredWarning(reason) {
+  const hasTotp = Boolean(config.googleTotpSecret);
   const lines = [
     '⚠️ <b>SESIÓN UNC REQUIERE INTERVENCIÓN</b>',
     '',
     'El bot intentó re-autenticarse automáticamente con Google UNC, pero necesita tu ayuda.',
     reason ? `\n📌 <b>Motivo:</b> ${escapeHtml(reason)}` : '',
-    '\n⚡ <b>Para olvidarte de renovar manualmente:</b> ejecuta <code>CONFIGURAR_2FA_NUBE.bat</code> 1 sola vez (con tu clave de Google Authenticator).',
+    hasTotp
+      ? '\nℹ️ <i>Tu 2FA automático (GOOGLE_TOTP_SECRET) ya está configurado; esto parece un fallo de pantalla en Google OAuth. Revisa el log de GitHub Actions.</i>'
+      : '\n⚡ <b>Para olvidarte de renovar manualmente:</b> ejecuta <code>CONFIGURAR_2FA_NUBE.bat</code> 1 sola vez (con tu clave de Google Authenticator).',
     '💻 O renueva temporalmente con <code>RENOVAR_SESION_NUBE.bat</code>.',
   ].filter(Boolean);
 
