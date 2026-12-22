@@ -293,11 +293,21 @@ async function describeVisibleGoogleControls(page) {
         .map((el) => (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim())
         .filter(Boolean)
         .slice(0, 10);
-      return { heading, buttons };
+      const bodySample = (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+      return {
+        title: (document.title || '').slice(0, 60),
+        readyState: document.readyState,
+        bodyLen: (document.body?.innerText || '').trim().length,
+        htmlLen: (document.documentElement?.innerHTML || '').length,
+        iframes: document.querySelectorAll('iframe').length,
+        heading,
+        buttons,
+        bodySample,
+      };
     });
-    return `título="${info.heading}" | botones=[${info.buttons.join(' | ')}]`;
-  } catch {
-    return 'no se pudo inspeccionar controles';
+    return `docTitle="${info.title}" | ready=${info.readyState} | bodyLen=${info.bodyLen} | htmlLen=${info.htmlLen} | iframes=${info.iframes} | título="${info.heading}" | botones=[${info.buttons.join(' | ')}] | texto="${info.bodySample}"`;
+  } catch (err) {
+    return `no se pudo inspeccionar controles (${String(err?.message || '').split('\n')[0]})`;
   }
 }
 
@@ -309,6 +319,9 @@ async function handleGoogleOAuthStep(page) {
   let tryAnotherWayClicks = 0;
   let totpSelectionClicks = 0;
   let totpAttempts = 0;
+  let consentFirstSeenAt = 0;
+  let consentReloaded = false;
+  let consentRestarted = false;
 
   while (Date.now() < deadline) {
     const currentUrl = page.url();
@@ -472,6 +485,31 @@ async function handleGoogleOAuthStep(page) {
         });
         await page.waitForTimeout(2000);
         continue;
+      }
+
+      if (isConsentPage) {
+        if (!consentFirstSeenAt) consentFirstSeenAt = Date.now();
+        const stuckMs = Date.now() - consentFirstSeenAt;
+        const bodyLen = await page.evaluate(() => (document.body?.innerText || '').trim().length).catch(() => 0);
+
+        if (bodyLen === 0 && stuckMs > 8000 && !consentReloaded) {
+          consentReloaded = true;
+          logger.warn(`Pantalla ${shortenUrl(currentUrl)} en blanco tras ${Math.round(stuckMs / 1000)}s → recargando página...`);
+          await page.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 }).catch(() => {});
+          await page.waitForTimeout(2500);
+          continue;
+        }
+
+        if (bodyLen === 0 && stuckMs > 18000 && !consentRestarted) {
+          consentRestarted = true;
+          logger.warn(`Pantalla ${shortenUrl(currentUrl)} sigue en blanco → reiniciando flujo OAuth con sesión Google ya autenticada...`);
+          await page.goto(`${config.baseUrl}/Acceso/Login?providerName=Google`, {
+            waitUntil: 'domcontentloaded',
+            timeout: 30_000,
+          }).catch(() => {});
+          await page.waitForTimeout(3000);
+          continue;
+        }
       }
 
       // 7. Avisos post-login opcionales ("Ahora no" / "Not now" / "Omitir" en sugerencias de passkey o recuperación)
