@@ -615,20 +615,33 @@ export async function ensureAuthenticated(page, { forceReauth = false } = {}) {
 
   const accederBtn = page.locator('a:has-text("Acceder Con Su Cuenta"), a:has-text("Inicie Sesión")').first();
   if ((await accederBtn.count()) > 0 && (await accederBtn.isVisible().catch(() => false))) {
-    await accederBtn.click();
-    await page.waitForLoadState('domcontentloaded', { timeout: 30_000 }).catch(() => {});
+    await safeClick(accederBtn, { timeout: 5000 })
+      .then(() => page.waitForLoadState('domcontentloaded', { timeout: 30_000 }).catch(() => {}))
+      .catch(async () => {
+        logger.warn('Botón "Acceder Con Su Cuenta" bloqueado → navegando directo al home.');
+        await page.goto(`${config.baseUrl}/`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+      });
   } else {
     await page.goto(`${config.baseUrl}/`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
   }
 
   await page.waitForTimeout(800);
   await dismissGoogleLogoutWarning(page);
+  await captureAndDismissInitialPopups(page);
 
-  // 2. Clic en "Usar Correo UNC Institucional"
+  // 2. Clic en "Usar Correo UNC Institucional" (con fallback directo al endpoint OAuth si un popup intercepta el clic)
   const googleLoginBtn = page.locator('a[href*="/Acceso/Login?providerName=Google"], a:has-text("Usar Correo UNC Institucional")').first();
   if ((await googleLoginBtn.count()) > 0) {
     logger.info('Haciendo clic en "Usar Correo UNC Institucional"...');
-    await googleLoginBtn.click();
+    await safeClick(googleLoginBtn, { timeout: 5000 }).catch(async (err) => {
+      logger.warn(
+        `No se pudo clicar "Usar Correo UNC Institucional" (${String(err?.message || '').split('\n')[0]}) → navegando directo a /Acceso/Login?providerName=Google.`,
+      );
+      await page.goto(`${config.baseUrl}/Acceso/Login?providerName=Google`, {
+        waitUntil: 'domcontentloaded',
+        timeout: 60_000,
+      });
+    });
   } else {
     await page.goto(`${config.baseUrl}/Acceso/Login?providerName=Google`, {
       waitUntil: 'domcontentloaded',
